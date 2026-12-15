@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>A&B em tempo real</title>
+<style>
+  :root { --fundo: #f4f6f8; --cartao: #fff; --borda: #d9dee5; --texto: #17212b; --suave: #5b6876; --destaque: #0b6e8f; --erro: #b3261e; }
+  @media (prefers-color-scheme: dark) {
+    :root { --fundo: #0f161d; --cartao: #18222c; --borda: #2b3945; --texto: #e8eef3; --suave: #9aa8b5; --destaque: #5cc4e4; --erro: #ff8a80; }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--fundo); color: var(--texto); font-family: "Segoe UI", system-ui, sans-serif; }
+  #entrada { min-height: 100%; display: flex; align-items: center; justify-content: center; padding: 24px; }
+  form { background: var(--cartao); border: 1px solid var(--borda); border-radius: 12px; padding: 24px; width: 100%; max-width: 360px;
+         display: flex; flex-direction: column; gap: 12px; }
+  h1 { font-size: 1.25rem; margin: 0; }
+  label { font-size: .9rem; color: var(--suave); }
+  input[type=password] { width: 100%; font-size: 1rem; padding: 10px 12px; border: 1px solid var(--borda); border-radius: 8px;
+                         background: var(--fundo); color: var(--texto); margin-top: 4px; }
+  .lembrar { display: flex; align-items: center; gap: 8px; }
+  button { font-size: 1rem; padding: 10px 12px; border: 0; border-radius: 8px; background: var(--destaque); color: var(--fundo);
+           font-weight: 600; cursor: pointer; }
+  button:disabled { opacity: .6; cursor: default; }
+  #msg { min-height: 1.2em; font-size: .9rem; color: var(--erro); }
+  #painel { display: none; flex-direction: column; height: 100%; }
+  #barra { display: flex; justify-content: space-between; gap: 12px; padding: 6px 12px; font-size: .8rem; color: var(--suave);
+           border-bottom: 1px solid var(--borda); }
+  #barra a { color: var(--destaque); cursor: pointer; text-decoration: underline; }
+  iframe { flex: 1; width: 100%; border: 0; }
+</style>
+</head>
+<body>
+<div id="entrada">
+  <form id="form">
+    <h1>A&amp;B em tempo real</h1>
+    <label>Senha do painel
+      <input type="password" id="senha" autocomplete="current-password" required>
+    </label>
+    <label class="lembrar"><input type="checkbox" id="lembrar" checked> Lembrar neste aparelho</label>
+    <button id="entrar">Entrar</button>
+    <div id="msg" role="alert"></div>
+  </form>
+</div>
+<div id="painel">
+  <div id="barra"><span id="estado"></span><a id="sair">Sair</a></div>
+  <iframe id="quadro" title="Painel A&B" sandbox></iframe>
+</div>
+<script>
+const CHAVE_LOCAL = "painel_ab_senha";
+const RECARGA_MS = 5 * 60 * 1000;
+const $ = id => document.getElementById(id);
+const bytes = b64 => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+let senhaAtual = null, relogio = null;
+
+async function decifrar(p, senha) {
+  const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(senha), "PBKDF2", false, ["deriveKey"]);
+  const chave = await crypto.subtle.deriveKey({ name: "PBKDF2", salt: bytes(p.sal), iterations: p.iter, hash: "SHA-256" },
+    base, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+  const claro = await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes(p.iv) }, chave, bytes(p.ct));
+  return new TextDecoder().decode(claro);
+}
+
+async function carregar(senha) {
+  const r = await fetch("painel.json?t=" + Date.now(), { cache: "no-store" });
+  if (!r.ok) throw new Error("rede");
+  const p = await r.json();
+  let html;
+  try { html = await decifrar(p, senha); } catch (e) { throw new Error("senha"); }
+  $("quadro").srcdoc = html;
+  $("estado").textContent = "Dados de " + p.gerado_em.slice(11, 16) + " · conferido às " + new Date().toTimeString().slice(0, 5);
+}
+
+async function entrar(senha, lembrar) {
+  $("entrar").disabled = true; $("msg").textContent = "";
+  try {
+    await carregar(senha);
+    senhaAtual = senha;
+    if (lembrar) localStorage.setItem(CHAVE_LOCAL, senha);
+    $("entrada").style.display = "none"; $("painel").style.display = "flex";
+    clearInterval(relogio);
+    relogio = setInterval(() => carregar(senhaAtual).catch(() => {
+      $("estado").textContent = "Sem conexão; mostrando a última leitura."; }), RECARGA_MS);
+  } catch (e) {
+    localStorage.removeItem(CHAVE_LOCAL);
+    $("msg").textContent = e.message === "senha" ? "Senha incorreta." : "Não foi possível carregar o painel. Verifique a conexão.";
+  } finally { $("entrar").disabled = false; }
+}
+
+$("form").addEventListener("submit", ev => { ev.preventDefault(); entrar($("senha").value, $("lembrar").checked); });
+$("sair").addEventListener("click", () => { localStorage.removeItem(CHAVE_LOCAL); location.reload(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden && senhaAtual) carregar(senhaAtual).catch(() => {}); });
+const guardada = localStorage.getItem(CHAVE_LOCAL);
+if (guardada) entrar(guardada, true);
+</script>
+</body>
+</html>
